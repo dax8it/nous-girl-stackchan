@@ -223,8 +223,17 @@ class ConnectionHandler:
                 self.client_ip = real_ip.split(",")[0].strip()
             else:
                 self.client_ip = ws.remote_address[0]
+            # Never log auth/token header values.
+            _hg_safe_headers = {
+                k: (
+                    "[REDACTED]"
+                    if any(w in str(k).lower() for w in ("authorization", "token", "secret", "cookie", "key"))
+                    else v
+                )
+                for k, v in self.headers.items()
+            }
             self.logger.bind(tag=TAG).info(
-                f"{self.client_ip} conn - Headers: {self.headers}"
+                f"{self.client_ip} conn - Headers: {_hg_safe_headers}"
             )
 
             self.device_id = self.headers.get("device-id", None)
@@ -1085,6 +1094,7 @@ class ConnectionHandler:
     def chat(self, query, depth=0):
         # 保存当前任务的sentence_id到局部变量，避免被新任务覆盖
         current_sentence_id = None
+        speech_language = getattr(self.tts, "session_lang", None)
 
         if query is not None:
             self.logger.bind(tag=TAG).info(f"大模型收到用户消息: {query}")
@@ -1094,6 +1104,8 @@ class ConnectionHandler:
             current_sentence_id = str(uuid.uuid4().hex)
             self.sentence_id = current_sentence_id  # 更新共享属性
             self.dialogue.put(Message(role="user", content=query))
+            if hasattr(self.tts, "begin_turn"):
+                speech_language = self.tts.begin_turn(query, current_sentence_id)
             # ★ 通知 Web 控制台：开始思考（眼睛切 thinking）
             try:
                 from core.utils import chat_log
@@ -1177,6 +1189,7 @@ class ConnectionHandler:
                     self.dialogue.get_llm_dialogue_with_memory(
                         memory_str, self.config.get("voiceprint", {}), speaker_for_system
                     ),
+                    **({"speech_language": speech_language} if speech_language else {}),
                 )
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"LLM 处理出错 {query}: {e}")
