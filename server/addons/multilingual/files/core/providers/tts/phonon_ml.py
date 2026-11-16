@@ -1,13 +1,14 @@
 """PhononMLTTS: Phonon 40M multilingual, one ptts-openai-server per language (Nous-Girl).
 
-Phonon picks its text normalization per SERVER (--lang), not per request, so each reply
-sentence is language-guessed here and sent to that language's server:
+Phonon picks its text normalization per SERVER (--lang), not per request. The connection
+pins language and voice (default English) until an explicit child language-switch request:
   lang_urls: {en: http://host.docker.internal:8661/..., es: ...:8681, fr: ...:8682, de: ...:8683, pt: ...:8684}
-Short/ambiguous sentences ("Wow!", "Okay.") keep the previous sentence's language.
-If a language server fails, it falls back to en, then to fallback_url (the old 31m :8660).
+No sentence detection or cross-voice fallback is used. Failed synthesis stays failed.
+Citation/URL masking runs before segmentation and again at the final speech boundary.
 The spoken "Nous" -> "Nooce" fix only runs for English (French "nous" is a real word).
 Staged 2026-10-24. Remove this file and select PhononTTS again to undo.
 """
+import json
 import re
 import requests
 from core.providers.tts.openai import TTSProvider as OpenAITTSProvider
@@ -59,6 +60,72 @@ def detect(text):
             return "en", True
     return None, False
 
+_LANG_NAMES = {
+    "en": "english|inglés|ingles|anglais|englisch|inglês",
+    "es": "spanish|español|espanol|espagnol|spanisch|espanhol",
+    "fr": "french|français|francais|französisch|frances|francês",
+    "de": "german|deutsch|alemán|aleman|allemand|alemão",
+    "pt": "portuguese|português|portugues|portugais|portugiesisch",
+}
+_LANG_ALIASES = {name: lang for lang, names in _LANG_NAMES.items() for name in names.split("|")}
+_LANG_PATTERN = "|".join(_LANG_ALIASES)
+_SWITCH = re.compile(
+    r"(?:(?:please|bitte)\s+)?(?:(?:can|could|would) you\s+)?"
+    r"(?:speak|talk|reply|respond|answer|continue|switch|change|let['’]s (?:speak|talk)|"
+    r"habla|hablemos|parle|parlez|sprich|spreche|responde|fale|fala)"
+    r"\s+(?:(?:to|in|en|em|auf)\s+)?(?P<language>" + _LANG_PATTERN + r")"
+    r"(?:\s+(?:please|por favor|bitte|s['’]il te plaît|s['’]il vous plaît))?",
+    re.I,
+)
+_SHORT_SWITCH = re.compile(r"(?P<language>" + _LANG_PATTERN + r")\s+(?:please|por favor|bitte)", re.I)
+_SOURCES = re.compile(r"(?im)(?:^|\n|(?<=[.!?])\s+)[ \t#*_-]*(?:sources?|references|citations)\s*[*_]*\s*[:：]")
+_URL = re.compile(r"(?i)(?:\b(?:https?|ftp)://|\bwww\.)[^\s<>]*|\b(?:[a-z0-9-]+\.)+[a-z]{2,63}(?:[/?:#][^\s<>]*)?")
+_CITATION = re.compile(r"\[\s*\^?\d+(?:\s*[,;–-]\s*\d+)*\s*\]|【[^】]*】|cite.*?")
+_PARTIAL = re.compile(r"\[\s*\^?\d*(?:\s*[,;–-]\s*\d*)*\s*$|(?:https?|ftp):?/?/?$|\bwww\.$", re.I)
+_LINK = re.compile(r"\[([^\]\n]*)\]\((?:https?://|www\.)[^\s)]*\)", re.I)
+_REFERENCE_LINE = re.compile(r"(?m)^\s*(?:\[\d+\]|\d+[\].)])[^\n]*(?:https?://|www\.)[^\n]*")
+_ORPHAN_MARKER = re.compile(r"(?m)^\s*\d+\]")
+
+
+def requested_language(text):
+    """Only a direct, complete child command can change conversation language."""
+    if not isinstance(text, str):
+        return None
+    # The ASR ingress may wrap the first voiceprint-attributed utterance.
+    if text.strip().startswith("{"):
+        try:
+            message = json.loads(text)
+            if isinstance(message, dict) and "speaker" in message and isinstance(message.get("content"), str):
+                text = message["content"]
+        except ValueError:
+            return None
+    text = text.strip().rstrip(".!?。！？").strip()
+    match = _SWITCH.fullmatch(text) or _SHORT_SWITCH.fullmatch(text)
+    return _LANG_ALIASES[match["language"].lower()] if match else None
+
+
+def mask_speech_metadata(text):
+    """Length-preserving mask: raw streaming offsets remain valid across chunks."""
+    text = text or ""
+    sources = _SOURCES.search(text)
+    if sources:
+        text = text[:sources.start()] + " " * (len(text) - sources.start())
+    text = _REFERENCE_LINE.sub(lambda m: " " * len(m[0]), text)
+    # Keep descriptive link labels, never numeric markers or URL-shaped labels.
+    text = _LINK.sub(lambda m: m[1] + " " * (len(m[0]) - len(m[1])) if not m[1].strip().isdigit() else " " * len(m[0]), text)
+    for pattern in (_CITATION, _URL, _PARTIAL, _ORPHAN_MARKER):
+        text = pattern.sub(lambda m: " " * len(m[0]), text)
+    return text
+
+
+def filter_spoken_text(text):
+    text = mask_speech_metadata(text)
+    text = re.sub(r"[([]\s*[)\]]", " ", text)
+    text = re.sub(r"\s+([.,!?;:])", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if any(c.isalnum() for c in text) else ""
+
+
 class TTSProvider(OpenAITTSProvider):
     def __init__(self, config, delete_audio_file):
         super().__init__(config, delete_audio_file)
@@ -67,54 +134,89 @@ class TTSProvider(OpenAITTSProvider):
         self.lang_voices = dict(config.get("lang_voices") or {})
         self.fallback_url = config.get("fallback_url") or ""
         self.default_lang = config.get("default_lang", "en")
-        self.last_lang = self.default_lang
+        self.session_lang = self.default_lang
+        self.session_voice = self.lang_voices.get(self.session_lang, self.voice)
+        self._turn_choices = {}
         self.last_used = None
         logger.bind(tag=TAG).info(
-            f"PhononML ready: langs={sorted(self.lang_urls)} fallback={'yes' if self.fallback_url else 'no'}")
+            f"PhononML ready: conversation-locked {self.session_lang}/{self.session_voice}; citation filter on; no cross-voice fallback")
+
+    def begin_turn(self, user_text, sentence_id):
+        lang = requested_language(user_text)
+        if lang in self.lang_urls:
+            self.session_lang = lang
+            self.session_voice = self.lang_voices.get(lang, self.voice)
+        self._turn_choices[sentence_id] = (self.session_lang, self.session_voice)
+        if len(self._turn_choices) > 8:
+            del self._turn_choices[next(iter(self._turn_choices))]
+        return self.session_lang
+
+    def _selection(self):
+        return self._turn_choices.get(getattr(self, "current_sentence_id", None), (self.session_lang, self.session_voice))
 
     def pick_lang(self, text):
-        lang, confident = detect(text)
-        if confident and lang in self.lang_urls:
-            self.last_lang = lang
-        return self.last_lang
+        return self._selection()[0]
+
+    def _get_segment_text(self):
+        original = self.tts_text_buff
+        self.tts_text_buff = [mask_speech_metadata("".join(original))]
+        try:
+            return super()._get_segment_text()
+        finally:
+            self.tts_text_buff = original
+
+    def _process_remaining_text_stream(self, opus_handler=None):
+        original = self.tts_text_buff
+        self.tts_text_buff = [mask_speech_metadata("".join(original))]
+        try:
+            return super()._process_remaining_text_stream(opus_handler)
+        finally:
+            self.tts_text_buff = original
+
+    def to_tts_stream(self, text, opus_handler=None):
+        text = filter_spoken_text(text)
+        if text:
+            return super().to_tts_stream(text, opus_handler)
+
+    def to_tts(self, text):
+        text = filter_spoken_text(text)
+        if text:
+            return super().to_tts(text)
 
     def _post(self, url, data, headers):
         return requests.post(url, json=data, headers=headers, timeout=self.tts_timeout)
 
     async def text_to_speak(self, text, output_file):
-        lang = self.pick_lang(text)
-        spoken = text
+        lang, voice = self._selection()
+        spoken = filter_spoken_text(text)
+        if not spoken:
+            return None
         if lang == "en":
             for rx, rep in SPOKEN_FIXES_EN:
                 spoken = rx.sub(rep, spoken)
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        data = {"model": self.model, "input": spoken, "voice": self.lang_voices.get(lang, self.voice),
+        data = {"model": self.model, "input": spoken, "voice": voice,
                 "response_format": self.audio_file_type, "speed": self.speed}
         tries = [(lang, self.lang_urls.get(lang))]
-        if lang != "en":
-            tries.append(("en", self.lang_urls.get("en")))
-        if self.fallback_url:
-            tries.append(("fallback", self.fallback_url))
+
         last_err = None
         self.last_used = None
         for which, url in tries:
             if not url:
                 continue
-            if which != lang:
-                data["voice"] = self.lang_voices.get("en", self.voice)
+
             try:
                 r = self._post(url, data, headers)
                 if r.status_code == 200:
                     self.last_used = which
                     logger.bind(tag=TAG).info(f"PhononML {lang} via {which}: {len(r.content)} bytes")
-                    if which != lang:
-                        logger.bind(tag=TAG).warning(f"PhononML {lang} failed, used {which}")
+
                     if output_file:
                         with open(output_file, "wb") as f:
                             f.write(r.content)
                         return None
                     return r.content
-                last_err = f"{which} HTTP {r.status_code}: {r.text[:200]}"
+                last_err = f"{which} HTTP {r.status_code}"
             except Exception as e:
-                last_err = f"{which} {type(e).__name__}: {e}"
+                last_err = f"{which} {type(e).__name__}"
         raise Exception(f"PhononML TTS failed: {last_err}")
