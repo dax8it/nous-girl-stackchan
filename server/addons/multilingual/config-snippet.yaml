@@ -1,8 +1,20 @@
-# Merge into data/.config.yaml by hand. Keep your existing TTS block so you can switch back.
+# Merge into data/.config.yaml by hand. Preserve your existing LLM/TTS blocks for rollback.
+# Requires the patched-server connection.py turn-language handoff.
 prompt_template: data/agent-base-prompt-ml.txt   # top level: the base prompt with the language rule
 
 selected_module:
   TTS: PhononMLTTS
+  LLM: VoiceFillerLLM
+
+LLM:
+  VoiceFillerLLM:
+    type: openai_filler
+    # Copy these three values from your existing OpenAI-compatible LLM block.
+    base_url: http://host.docker.internal:8650/v1
+    model_name: your-model
+    api_key: your-key
+    filler_after_s: 2.0
+    filler_enabled: true
 
 TTS:
   PhononMLTTS:                       # Phonon 40M multilingual, one server per language
@@ -28,4 +40,4 @@ TTS:
       fr: "Noémie"
       de: Jette
       pt: Isadora
-    # fallback_url: http://host.docker.internal:8660/v1/audio/speech   # optional: an English phonon-31m-en server
+    # No cross-language or cross-voice fallback. Synthesis failure stays a failure.
