@@ -5,6 +5,7 @@ from core.api.ota_handler import OTAHandler
 from core.api.vision_handler import VisionHandler
 from core.api.admin_handler import AdminHandler
 from core.api.hg_bridge import HgBridge
+from core.api.cam_hub import CamHub
 
 TAG = __name__
 
@@ -22,9 +23,14 @@ class SimpleHttpServer:
             self.admin_handler = None
             self.logger.bind(tag=TAG).warning(
                 f"Fairy 控制台初始化失败（不影响其他接口）: {e}")
+        try:
+            self.cam_hub = CamHub(config, self.logger)
+        except Exception as e:
+            self.cam_hub = None
+            self.logger.bind(tag=TAG).warning(f"CamS3 hub init failed ({type(e).__name__})")
         # headphone-girl bridge for Hermes (disabled until a token is set)
         try:
-            self.hg_bridge = HgBridge(config, self.logger)
+            self.hg_bridge = HgBridge(config, self.logger, cam_hub=self.cam_hub)
         except Exception as e:
             self.hg_bridge = None
             self.logger.bind(tag=TAG).warning(f"hg bridge init failed: {e}")
@@ -99,6 +105,10 @@ class SimpleHttpServer:
                     self.admin_handler.register(app)
                 if self.hg_bridge is not None:
                     self.hg_bridge.register(app)
+                if self.cam_hub is not None:
+                    self.cam_hub.register(
+                        app, authorize_local=(self.hg_bridge._authorized if self.hg_bridge else None)
+                    )
 
                 runner = web.AppRunner(app)
                 await runner.setup()

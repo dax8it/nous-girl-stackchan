@@ -19,6 +19,18 @@ hg_bridge:
   # music_token: "ANOTHER_RANDOM_TOKEN"        # optional, only for the /hg/music?k=... page
   # meme_base_url: "https://YOUR_SERVER_HOST"  # optional; default is the host in server.websocket
 
+# Optional CamS3. Give it its own random key and add only its Wi-Fi MAC here,
+# never to the robot OTA/WebSocket allowlists. Keep disabled during install.
+hg_cam:
+  enabled: false
+  key: ""
+  devices: []
+  capture_timeout_s: 3.0
+  default_size: VGA           # provisional until the camera bench; pinned driver has no SVGA
+  default_quality: 12
+  discard_frames: 2
+  max_bytes: 1500000
+
 plugins:
   play_music:
     music_dir: "./music"                       # your songs (a volume mount in docker-compose)

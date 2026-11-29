@@ -119,9 +119,10 @@ def public_base(config):
 
 
 class HgBridge:
-    def __init__(self, config, logger):
+    def __init__(self, config, logger, cam_hub=None):
         self.config = config
         self.logger = logger
+        self.cam_hub = cam_hub
         cfg = (config or {}).get("hg_bridge") or {}
         self.token = str(cfg.get("token") or "")
         # Separate token for the phone music page (falls back to the bridge token)
@@ -184,6 +185,41 @@ class HgBridge:
                                   "tools": sorted(ALLOWED_TOOLS),
                                   "screen": ["show_meme"]})   # meme-screen v1
 
+    async def _cams3_photo(self, question):
+        if (self.cam_hub is None or not self.cam_hub.enabled
+                or not isinstance(question, str) or question.startswith("__hg_")
+                or self.config.get("read_config_from_api", False)):
+            return None
+        try:
+            jpeg = await self.cam_hub.request_photo()
+        except Exception as exc:
+            self.logger.bind(tag=TAG).warning(f"[photo] CamS3 capture failed ({type(exc).__name__})")
+            return None
+        if jpeg is None:
+            return None
+        try:
+            # Same configured provider and response as the dj7 vision upload.
+            # The provider owns the kid-friendly prompt. Do not fork it here.
+            from core.utils.vllm import create_instance
+
+            name = self.config["selected_module"]["VLLM"]
+            cfg = self.config["VLLM"][name]
+            provider = create_instance(cfg.get("type", name), cfg)
+            image = base64.b64encode(jpeg).decode("ascii")
+            answer = await asyncio.to_thread(provider.response, question, image)
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError("empty vision reply")
+            self.logger.bind(tag=TAG).info("[photo] answered from CamS3")
+            return json.dumps({"success": True, "action": "RESPONSE", "response": answer},
+                              separators=(",", ":"))
+        except Exception as exc:
+            # No image, question, provider payload or credential in this log.
+            self.logger.bind(tag=TAG).warning(
+                f"[photo] CamS3 vision failed ({type(exc).__name__})")
+            # Do not take a second photo or call the same failing provider again.
+            return json.dumps({"success": False, "message": "Vision provider failed"},
+                              separators=(",", ":"))
+
     async def handle_device_call(self, request):
         ok, why = self._authorized(request)
         if not ok:
@@ -198,6 +234,10 @@ class HgBridge:
             return web.json_response({"ok": False, "error": "tool not allowed"}, status=403)
         if not isinstance(args, dict):
             return web.json_response({"ok": False, "error": "args must be an object"}, status=400)
+        if tool == "self.camera.take_photo":
+            photo_result = await self._cams3_photo(args.get("question"))
+            if photo_result is not None:
+                return web.json_response({"ok": True, "tool": tool, "result": photo_result[:4000]})
         conn = self._conn()
         if conn is None or getattr(conn, "mcp_client", None) is None:
             return web.json_response({"ok": False, "error": "robot offline"})

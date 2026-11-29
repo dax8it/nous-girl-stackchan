@@ -10,6 +10,7 @@ The changes to [xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp
 - **Screen text cleanup** (`core/utils/display_text.py`): her subtitles without stray punctuation or markup.
 - **OTA lock-down** (`core/api/ota_handler.py`, `core/websocket_server.py`): optional OTA key and device allow-list.
 - **English photo answers** (`core/providers/vllm/openai_en.py`): a vision provider that does not force Chinese replies and can turn model "thinking" off.
+- **CamS3 (off by default)**: `self.camera.take_photo` can use a fresh photo from a paired CamS3 without calling the robot. It falls back to the existing dj7 path if the camera isn't available or doesn't supply a usable frame in time. Camera pairing uses its own key and MAC allowlist, not robot OTA. See [CamS3 rollout and rollback](./CAMS3-ROLLOUT.md) before installing this on an existing server.
 - **Fairy console** (`core/api/admin_handler.py`, `admin_page.html`, `admin_mobile.html`): the `/admin` web page from the fairy-stackchan project, localhost only by default.
 - Small fixes in `core/connection.py`, `intentHandler.py`, `sendAudioHandle.py`, `dialogue.py`, `http_server.py` and two TTS providers.
 
