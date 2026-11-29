@@ -187,7 +187,7 @@ class HgBridge:
 
     async def _cams3_photo(self, question):
         if (self.cam_hub is None or not self.cam_hub.enabled
-                or not isinstance(question, str) or question.startswith("__hg_")
+                or not isinstance(question, str) or question.lstrip().startswith("__hg_")
                 or self.config.get("read_config_from_api", False)):
             return None
         try:

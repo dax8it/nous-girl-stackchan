@@ -80,15 +80,7 @@ class StubSetup(BaseHandler):
     handle_get = handle_post = handle_download = BaseHandler.handle_options
 
 
-class Cams3Integration(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.jpeg = subprocess.check_output([
-            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-            "-f", "lavfi", "-i", "color=blue:size=640x480:rate=1",
-            "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1",
-        ])
-
+class Cams3HttpFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.robot = AsyncMock(return_value='{"success":true,"action":"RESPONSE","response":"robot"}')
         self.robot_connection = types.SimpleNamespace(mcp_client=object())
@@ -120,9 +112,12 @@ class Cams3Integration(unittest.IsolatedAsyncioTestCase):
         runtime_modules = patch.dict(sys.modules, modules)
         runtime_modules.start()
         self.addCleanup(runtime_modules.stop)
-        for name in ("core.api.cam_hub", "core.api.hg_bridge", "core.api.vision_handler"):
+        for name in ("core.api.hg_bridge", "core.api.vision_handler"):
             load(modules, name)
-        http = load(modules, "core.http_server")
+        self.modules = modules
+
+    async def start_http(self):
+        http = load(self.modules, "core.http_server")
         server = http.SimpleHttpServer(self.cfg)
         self.server = server
         ready = asyncio.get_running_loop().create_future()
@@ -150,6 +145,47 @@ class Cams3Integration(unittest.IsolatedAsyncioTestCase):
                                     json={"tool": PHOTO_TOOL, "args": {"question": question}}) as response:
             return response.status, await response.json()
 
+    def assert_robot(self, response, question):
+        status, payload = response
+        self.assertEqual(status, 200)
+        self.assertEqual(set(payload), {"ok", "tool", "result"}, payload)
+        self.assertEqual((payload["ok"], payload["tool"]), (True, PHOTO_TOOL))
+        self.assertEqual(json.loads(payload["result"])["response"], "robot")
+        self.provider.response.assert_not_called()
+        self.robot.assert_awaited_once_with(self.robot_connection, self.robot_connection.mcp_client,
+                                           "self_camera_take_photo", json.dumps({"question": question}), timeout=45)
+
+
+class CamHubImportFailure(Cams3HttpFixture):
+    async def test_missing_hub_import_leaves_ota_vision_and_bridge_available(self):
+        # Exercise the real module import and app startup, not just initialization.
+        with patch.dict(sys.modules, {"core.api.cam_hub": None}):
+            await self.start_http()
+        self.assertIsNone(self.server.cam_hub)
+        async with self.client.post("/xiaozhi/ota/") as response:
+            self.assertEqual(response.status, 200)
+        async with self.client.post("/mcp/vision/explain") as response:
+            self.assertEqual(response.status, 401)
+        with self.assertRaises(WSServerHandshakeError) as rejected:
+            await self.client.ws_connect(CAM_PATH, headers=CAM_HEADERS)
+        self.assertEqual(rejected.exception.status, 404)
+        self.assert_robot(await self.post_photo(), "What do you see?")
+
+
+class Cams3Integration(Cams3HttpFixture):
+    @classmethod
+    def setUpClass(cls):
+        cls.jpeg = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=blue:size=640x480:rate=1",
+            "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1",
+        ])
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        load(self.modules, "core.api.cam_hub")
+        await self.start_http()
+
     async def camera(self):
         ws = await self.client.ws_connect(CAM_PATH, headers=CAM_HEADERS)
         self.addAsyncCleanup(ws.close)
@@ -160,16 +196,6 @@ class Cams3Integration(unittest.IsolatedAsyncioTestCase):
         await ws.send_json({"type": "photo", "id": command_id, "bytes": len(image),
                             "w": 640, "h": 480, "capture_ms": 50})
         await ws.send_bytes(image)
-
-    def assert_robot(self, response, question):
-        status, payload = response
-        self.assertEqual(status, 200)
-        self.assertEqual(set(payload), {"ok", "tool", "result"}, payload)
-        self.assertEqual((payload["ok"], payload["tool"]), (True, PHOTO_TOOL))
-        self.assertEqual(json.loads(payload["result"])["response"], "robot")
-        self.provider.response.assert_not_called()
-        self.robot.assert_awaited_once_with(self.robot_connection, self.robot_connection.mcp_client,
-                                           "self_camera_take_photo", json.dumps({"question": question}), timeout=45)
 
     async def test_fresh_camera_photo_works_without_robot(self):
         self.registry.return_value = None
@@ -213,6 +239,13 @@ class Cams3Integration(unittest.IsolatedAsyncioTestCase):
         self.assert_robot(await self.post_photo(question), question)
         with self.assertRaises(asyncio.TimeoutError):
             await ws.receive(timeout=0.05)
+
+    async def test_leading_whitespace_before_faceid_uses_robot_unchanged(self):
+        question = " \t__hg_faceid__ identify café  "
+        with patch.object(self.server.cam_hub, "request_photo", new_callable=AsyncMock,
+                          return_value=self.jpeg) as capture:
+            self.assert_robot(await self.post_photo(question), question)
+            capture.assert_not_awaited()
 
     async def test_camera_key_does_not_authorize_bridge(self):
         status, _ = await self.post_photo(headers=CAM_HEADERS)

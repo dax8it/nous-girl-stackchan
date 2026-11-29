@@ -5,7 +5,6 @@ from core.api.ota_handler import OTAHandler
 from core.api.vision_handler import VisionHandler
 from core.api.admin_handler import AdminHandler
 from core.api.hg_bridge import HgBridge
-from core.api.cam_hub import CamHub
 
 TAG = __name__
 
@@ -24,6 +23,8 @@ class SimpleHttpServer:
             self.logger.bind(tag=TAG).warning(
                 f"Fairy 控制台初始化失败（不影响其他接口）: {e}")
         try:
+            from core.api.cam_hub import CamHub
+
             self.cam_hub = CamHub(config, self.logger)
         except Exception as e:
             self.cam_hub = None
