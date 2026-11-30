@@ -3,6 +3,7 @@
 #include <WebSocketsClient.h>
 #include <driver/gpio.h>
 #include <esp_camera.h>
+#include <esp_mac.h>
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <time.h>
@@ -335,14 +336,19 @@ void setup() {
   WiFi.persistent(false);
   Provision::load();
   enterStation();
-  deviceId = WiFi.macAddress();
-  deviceId.toLowerCase();
+  uint8_t mac[6]{};
+  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+    char id[18];
+    snprintf(id, sizeof(id), "%02x:%02x:%02x:%02x:%02x:%02x",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    deviceId = id;
+  }
   Serial.printf("%s, Device-Id %s, PSRAM %u bytes. Send p over USB serial for setup.\n",
                 kVersion, deviceId.c_str(), unsigned(ESP.getPsramSize()));
   ws.onEvent(onSocket);
   ws.setReconnectInterval(5000);
   ws.enableHeartbeat(25000, 5000, 2);
-  setupRequested = !Provision::configured();
+  setupRequested = !Provision::hasWifi();
   wifiWindow = 20000;
 }
 
@@ -363,7 +369,7 @@ void loop() {
       Serial.println("Wi-Fi disconnected");
     }
     showLed(Led::Wifi);
-    if (Provision::configured()) Provision::networks.run(4000);
+    if (Provision::hasWifi()) Provision::networks.run(4000);
     if (WiFi.status() != WL_CONNECTED && millis() - lostAt >= wifiWindow) setupMode();
     delay(250);
     return;
@@ -371,8 +377,9 @@ void loop() {
   if (!wifiWasOnline) {
     wifiWasOnline = true;
     Serial.printf("Wi-Fi connected, RSSI %d dBm\n", WiFi.RSSI());
-    configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");
+    if (Provision::hasServer()) configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");
   }
+  if (!Provision::hasServer() || deviceId.isEmpty()) { showLed(Led::Idle); delay(250); return; }
   if (!stream.end) {
     showLed(esp_timer_get_time() < errorUntil ? Led::Error : (online ? Led::Idle : Led::Linking));
   }

@@ -73,7 +73,7 @@ void load() {
   if (nvs.begin("nouscam", true) && nvs.getBytesLength("settings") == sizeof(stored) &&
       nvs.getBytes("settings", &stored, sizeof(stored)) == sizeof(stored) && stored.version == 1 &&
       memchr(stored.host, 0, sizeof(stored.host)) && memchr(stored.key, 0, sizeof(stored.key)) &&
-      validHost(stored.host) && validKey(stored.key)) {
+      ((!stored.host[0] && !stored.key[0]) || (validHost(stored.host) && validKey(stored.key)))) {
     settings = stored;
   } else if (validHost(CAM_WSS_HOST) && validKey(CAM_CAMERA_KEY)) {
     strlcpy(settings.host, CAM_WSS_HOST, sizeof(settings.host));
@@ -86,7 +86,8 @@ void load() {
   }
 }
 
-bool configured() { return settings.host[0] && settings.key[0] && profileCount > 0; }
+bool hasWifi() { return profileCount > 0; }
+bool hasServer() { return settings.host[0] && settings.key[0]; }
 
 // No saved values or submitted data are rendered in any response.
 constexpr char kForm[] = R"html(<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>NousCam setup</title>
@@ -158,8 +159,8 @@ bool runPortal() {
       strlcpy(next.host, host.c_str(), sizeof(next.host));
       strlcpy(next.key, key.c_str(), sizeof(next.key));
     }
-    if (!next.host[0] || !next.key[0]) {
-      portal.send(400, "text/plain", "Server host and camera key are required for first setup.");
+    if (ssid.isEmpty() && host.isEmpty()) {
+      portal.send(400, "text/plain", "Enter a Wi-Fi name or server settings before saving.");
       return;
     }
     Preferences nvs;
