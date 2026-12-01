@@ -17,7 +17,8 @@ _WS_PATH = _BASE + "/ws"
 _FFMPEG = shutil.which("ffmpeg")
 _MAX_BYTES = 1_500_000
 _MAX_TEXT = 2_048
-_CAPTURE_LIMIT = 3.0
+_CAPTURE_DEFAULT = 3.0
+_CAPTURE_LIMIT = 5.0
 _DECODE_LIMIT = 0.8
 _SEND_LIMIT = 0.5
 _STREAM_LIMIT = 30.0
@@ -218,10 +219,11 @@ class CamHub:
                             and not any(hmac.compare_digest(self._key, _credential(key))
                                         for key in other_keys)
                             and not self._devices.intersection(robot_macs))
-        timeout = cfg.get("capture_timeout_s", _CAPTURE_LIMIT)
+        self._logger = logger
+        timeout = cfg.get("capture_timeout_s", _CAPTURE_DEFAULT)
         self._timeout = (min(timeout, _CAPTURE_LIMIT)
                          if type(timeout) in (int, float) and 0 < timeout < math.inf
-                         else _CAPTURE_LIMIT)
+                         else _CAPTURE_DEFAULT)
         size = cfg.get("default_size", "VGA")
         quality = cfg.get("default_quality", 12)
         discard = cfg.get("discard_frames", 2)
@@ -378,18 +380,25 @@ class CamHub:
             }), deadline - loop.time())
             sent = True
             data = await asyncio.wait_for(capture.result, deadline - loop.time())
-            if data is None or self._ready_camera() is not camera or loop.time() >= deadline:
+            if loop.time() >= deadline:
+                raise asyncio.TimeoutError
+            if data is None or self._ready_camera() is not camera:
                 return None
             self._decoder_cancelled = False
             decoder = self._decoder = asyncio.create_task(_decode_jpeg(data, _SIZES[self._size]))
             valid = await asyncio.wait_for(asyncio.shield(decoder),
                                            min(_DECODE_LIMIT, deadline - loop.time()))
-            if not valid or self._ready_camera() is not camera or loop.time() >= deadline:
+            if loop.time() >= deadline:
+                raise asyncio.TimeoutError
+            if not valid or self._ready_camera() is not camera:
                 return None
             camera.last_photo_at = loop.time()
             camera.last_photo_bytes = len(data)
             return data
-        except (asyncio.TimeoutError, ConnectionError, OSError):
+        except asyncio.TimeoutError:
+            self._logger.warning("[photo] CamS3 capture timed out")
+            return None
+        except (ConnectionError, OSError):
             return None
         finally:
             camera.capture = None

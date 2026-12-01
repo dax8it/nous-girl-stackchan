@@ -1,5 +1,13 @@
 # CamS3 install and rollback for Alex
 
+## November 30 — five-second HD capture wait (disk-only rollout)
+
+This update replaces only `core/api/cam_hub.py` and the single `hg_cam.capture_timeout_s` value (3.0 → 5.0). No change to HD, quality 12, discard 2, camera firmware, robot or tunnel. The new warning is exactly `[photo] CamS3 capture timed out`. The eight fresh HD snapshots on the apparent hotspot all returned under the old cap; the slowest took 2.548 s. The new ceiling leaves 2.452 s of margin there. The direct snapshot handler shares this deadline. For a spoken question, a miss can spend 5 s on CamS3 then 45 s on the robot, within the 60 s bridge HTTP and MCP tool budgets. The selected vision provider has a 40 s timeout per attempt, not a guarantee about total model latency. Offline: 23 tests passed, including late HD success, bounded timeout, one payload-free warning and robot fallback.
+
+After disk readback only Alex runs `docker restart hg-xiaozhi-server` while idle. Ask what she sees first on Cherub Central and then on home Wi-Fi; look for `[photo] answered from CamS3` for each. Neither hardware acceptance nor a push is part of staging.
+
+Exact undo for this update, if neither installed file has been changed since: `docker exec hg-xiaozhi-server sh -ec 'cp -p core/api/cam_hub.py.bak-20261130-2118 core/api/cam_hub.py && cp -p data/.config.yaml.bak-20261130-2118 data/.config.yaml'`. Before activation, restoring both files is enough. After activation Alex must also restart the same container to load the restored code and config. The older rollout below is historical; do not revert the tunnel, firmware or other server files.
+
 November 29, 2026. Review only. Nothing here is an approval or a command that ran on live. Use the candidate commit on `feat/cams3-camera-20261129`, not the `fix/live-voice-fixes-20261116` checkout. Finish the physical bench first. Keep plain dj7 and kid mode as they are. No credentials in chat, shell arguments, reports, or Git.
 
 Flash instructions are in [the camera firmware README](../../../firmware-src/cams3/README.md). For the offline suite, run `python3 -B -m unittest discover -s server/addons/patched-server/tests -v` from the repository root with Python 3.10 or later, aiohttp and Pillow installed, and FFmpeg on `PATH`. Pillow is test-only. The server uses its existing FFmpeg; no new production package is needed.

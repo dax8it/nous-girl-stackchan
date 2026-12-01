@@ -25,7 +25,7 @@ hg_cam:
   enabled: false
   key: ""
   devices: []
-  capture_timeout_s: 3.0
+  capture_timeout_s: 5.0      # HD hotspot budget; also the hub maximum
   default_size: VGA           # provisional until the camera bench; pinned driver has no SVGA
   default_quality: 12
   discard_frames: 2

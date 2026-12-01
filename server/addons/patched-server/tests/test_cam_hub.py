@@ -257,15 +257,29 @@ class CamHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await asyncio.wait_for(pending, 1))
         self.assertFalse((await self._status(client))["connected"])
 
-    async def test_capture_timeout_config_cannot_exceed_three_seconds(self):
+    async def test_hd_photo_after_three_seconds_still_arrives(self):
+        hub, client = await self._start(capture_timeout_s=5, default_size="HD")
+        ws = await self._connect(client)
+        image = _jpeg("blue", (1280, 720))
+        with self.assertNoLogs("offline.camera", level="WARNING"):
+            pending = asyncio.create_task(hub.request_photo())
+            command = await ws.receive_json(timeout=1)
+            await asyncio.sleep(3.2)
+            await ws.send_json(_photo(command, image, w=1280, h=720))
+            await ws.send_bytes(image)
+            self.assertEqual(await asyncio.wait_for(pending, 2), image)
+
+    async def test_capture_cap_and_single_private_warning(self):
         hub, client = await self._start(capture_timeout_s=60)
         ws = await self._connect(client)
         clock = asyncio.get_running_loop().time
         start = clock()
         pending = asyncio.create_task(hub.request_photo())
         self.assertEqual((await ws.receive_json(timeout=1))["type"], "capture")
-        self.assertIsNone(await asyncio.wait_for(pending, 3.4))
-        self.assertGreaterEqual(clock() - start, 2.9)
+        with self.assertLogs("offline.camera", level="WARNING") as logged:
+            self.assertIsNone(await asyncio.wait_for(pending, 5.6))
+        self.assertGreaterEqual(clock() - start, 4.9)
+        self.assertEqual(logged.output, ["WARNING:offline.camera:[photo] CamS3 capture timed out"])
 
     async def test_decoder_timeout_kills_and_reaps_real_child_during_spawn(self):
         self.assertIsNotNone(_FFMPEG)
