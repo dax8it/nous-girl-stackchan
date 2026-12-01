@@ -1,6 +1,6 @@
 # Nous-Girl CamS3 camera firmware
 
-**Candidate:** `cams3-nous-0.1.0` for the M5Stack Unit CamS3-5MP (U174-B / PY260), hardware revision **`0x01` only**. Owner: Filippo. This runs on the separate camera, not on the StackChan CoreS3. It has no microphone, OTA, robot credentials, image storage or production HTTP listener. No hardware was flashed or tested for this build.
+**Firmware:** `cams3-nous-0.1.1` for the M5Stack Unit CamS3-5MP (U174-B / PY260), hardware revision **`0x01` only**. Owner: Filippo. This runs on the separate camera, not on the StackChan CoreS3. It has no microphone, OTA, robot credentials, image storage or production HTTP listener.
 
 ## Reproduce the build on this Mac
 
@@ -59,7 +59,7 @@ Flash settings: **M5UnitCAMS3**, hardware USB CDC enabled on boot (115200 serial
 
 - Join the WPA2 `NousCam-Setup` network with the private AP passphrase, then open `http://192.168.4.1/` directly. There is no captive redirect; the page uses HTTP inside the password-protected setup network. Join only your own camera's AP. The camera shuts down its station interface and WSS while this listener is active.
 - Select a Wi-Fi slot 1–5 and enter its SSID and passphrase. Enter the approved WSS **DNS hostname only**, without `wss://`, port, path or query, and the separate **camera** key. Use a randomly generated base64url key. Saving replaces the selected slot, retains other slots, and reboots. Reopen setup to add the hotspot in another slot. For iPhone hotspot, enable **Maximize Compatibility** and keep the hotspot settings screen open for first association. Use `p` in the USB serial monitor to reopen setup when Wi-Fi is working and to rotate the camera key. Leave both server fields blank when only adding Wi-Fi. No saved values are prefilled.
-- Without configured Wi-Fi, setup starts at boot. After an unsuccessful normal boot connection attempt (about 20 s), or after about 3 minutes without Wi-Fi after a connection, the camera also opens setup. The portal closes after five minutes if unused. An unconfigured build without `CAM_SETUP_PASSWORD` does not open an AP. Settings persist in NVS, which is not encrypted in this build. Physical flash access is not protected.
+- Without saved Wi-Fi, setup starts at boot. With any saved network, the camera keeps retrying its networks, even after a long outage. Only the USB serial command `p` opens setup in this case. Use it if a saved password changes. The portal closes after five minutes if unused. An unconfigured build without `CAM_SETUP_PASSWORD` does not open an AP. Settings persist in NVS, which is not encrypted in this build. Physical flash access is not protected.
 - The client connects outbound over port 443 to `/hg/cam/v1/ws` only. TLS verifies DNS identity, the certificate chain and time; SNTP must get the clock before the first connection. Trusted roots are GTS Root R1–R4 and ISRG Root X1, from Google Trust Services and Let's Encrypt. If the approved host presents another chain, fix the trust configuration rather than disabling verification. The camera key travels only in the TLS-protected Authorization header. No key is in the path or query. Modem sleep is `WIFI_PS_MIN_MODEM`.
 
 ## Bench checks before integration

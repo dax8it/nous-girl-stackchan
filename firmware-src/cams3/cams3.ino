@@ -15,7 +15,7 @@
 #endif
 
 namespace {
-constexpr char kVersion[] = "cams3-nous-0.1.0";
+constexpr char kVersion[] = "cams3-nous-0.1.1";
 constexpr char kPath[] = "/hg/cam/v1/ws";
 constexpr int kLed = 14; // Active low on U174-B.
 constexpr size_t kMaxJpeg = 1500000;
@@ -63,7 +63,7 @@ CameraSocket ws;
 String deviceId, extraHeaders;
 bool wsStarted = false, wifiWasOnline = false;
 bool initialized = false, online = false, setupRequested = false;
-uint32_t lostAt, wifiWindow;
+uint32_t stationSince;
 int64_t errorUntil = 0;
 
 enum class Led { Boot, Wifi, Portal, Linking, Idle, Active, Error };
@@ -305,7 +305,7 @@ void enterStation() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(CAM_BENCH_DISABLE_MODEM_SLEEP ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
   WiFi.setAutoReconnect(false); // WiFiMulti can choose another saved AP.
-  lostAt = millis();
+  stationSince = millis();
 }
 
 void setupMode() {
@@ -349,7 +349,7 @@ void setup() {
   ws.setReconnectInterval(5000);
   ws.enableHeartbeat(25000, 5000, 2);
   setupRequested = !Provision::hasWifi();
-  wifiWindow = 20000;
+
 }
 
 void loop() {
@@ -364,13 +364,15 @@ void loop() {
     online = wsStarted = false;
     if (wifiWasOnline) {
       wifiWasOnline = false;
-      lostAt = millis();
-      wifiWindow = 180000;
+
       Serial.println("Wi-Fi disconnected");
     }
     showLed(Led::Wifi);
-    if (Provision::hasWifi()) Provision::networks.run(4000);
-    if (WiFi.status() != WL_CONNECTED && millis() - lostAt >= wifiWindow) setupMode();
+    if (Provision::hasWifi()) {
+      Provision::networks.run(4000);
+    } else if (millis() - stationSince >= 20000) {
+      setupMode(); // Reoffer an expired setup window only on an unconfigured camera.
+    }
     delay(250);
     return;
   }
