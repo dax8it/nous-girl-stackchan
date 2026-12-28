@@ -35,3 +35,5 @@ The head touch recognizer in `stackchan_sensor.cc` (weighted pad position,
 swipe at a change of more than 40) follows M5Stack's StackChan firmware. The
 geometry face in `stackchan_avatar/` is M5Stack's code (MIT), unchanged here.
 The floating music notes follow the idea of its FloatingHearts decorator.
+The ILI9342E screen detection and start-up commands in `m5stack_core_s3.cc` are
+ported from it.
